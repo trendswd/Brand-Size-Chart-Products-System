@@ -1,6 +1,6 @@
 # Products Details
 
-**Version:** 1.5.0 · **Route:** `/products-details`
+**Version:** 1.5.1 · **Route:** `/products-details`
 
 ## Who can access
 

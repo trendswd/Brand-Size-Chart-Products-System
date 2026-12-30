@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, CheckCircle2, Copy, Eye, Filter, FileSpreadsheet, ListChecks, Loader2, MoreVertical, Pencil, Plus, ShoppingBag, Store, Tag, Trash2, Download } from 'lucide-react'
 import { ShipmentsSearchField } from '@/components/ShipmentsSearchField'
@@ -17,8 +17,9 @@ import LaamExportModal from '@/components/products-details/LaamExportModal'
 import {
   createProductDetail,
   deleteProductDetail,
-  fetchProductDetails,
+  fetchProductDetailRows,
   formatProductPrice,
+  normalizeProductDetailRows,
   PRODUCT_STATUS,
   normalizeProductStatus,
   productStatusBadgeClass,
@@ -364,6 +365,10 @@ export default function ProductsDetailsPageClient() {
   const [products, setProducts] = useState<ProductDetail[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const productReloadRequestId = useRef(0)
+  const productDetailRowsRequest = useRef<ReturnType<typeof fetchProductDetailRows> | null>(null)
+  const hasLoadedProducts = useRef(false)
+  const hasStartedInitialProductLoad = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
 
@@ -667,28 +672,58 @@ export default function ProductsDetailsPageClient() {
   }
 
   const reload = useCallback(async () => {
-    setLoading(true)
+    const requestId = ++productReloadRequestId.current
+    if (!hasLoadedProducts.current) setLoading(true)
     setLoadError(null)
     try {
-      const rows = await fetchProductDetails(garmentTypeRows)
+      const request = productDetailRowsRequest.current ?? fetchProductDetailRows()
+      productDetailRowsRequest.current = null
+      const rows = normalizeProductDetailRows(await request, garmentTypeRows)
+      if (requestId !== productReloadRequestId.current) return
       setProducts(rows)
-      try {
-        const brands = await fetchProductPosBrandsByItemCode(rows.map((row) => row.item_code))
-        setProductBrandsByItemCode(brands)
-      } catch {
-        setProductBrandsByItemCode({})
-      }
+      hasLoadedProducts.current = true
+      void fetchProductPosBrandsByItemCode(rows.map((row) => row.item_code))
+        .then((brands) => {
+          if (requestId === productReloadRequestId.current) {
+            setProductBrandsByItemCode(brands)
+          }
+        })
+        .catch(() => {
+          if (requestId === productReloadRequestId.current) {
+            setProductBrandsByItemCode({})
+          }
+        })
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Failed to load products.')
+      if (requestId === productReloadRequestId.current) {
+        setLoadError(err instanceof Error ? err.message : 'Failed to load products.')
+      }
     } finally {
-      setLoading(false)
+      if (requestId === productReloadRequestId.current) setLoading(false)
     }
   }, [garmentTypeRows])
+
+  const upsertProductInList = useCallback((product: ProductDetail) => {
+    setProducts((current) =>
+      [product, ...current.filter((row) => row.id !== product.id)].sort(
+        (a, b) => b.updated_at.localeCompare(a.updated_at) || a.title.localeCompare(b.title)
+      )
+    )
+  }, [])
+
+  useEffect(() => {
+    if (!variantsLoading || productDetailRowsRequest.current) return
+    const request = fetchProductDetailRows()
+    productDetailRowsRequest.current = request
+    void request.catch((err) => {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load products.')
+    })
+  }, [variantsLoading])
 
   useEffect(() => {
     // Wait for Settings → Variants so saved Description garment types are not
     // stripped against the default Shirt / Trouser / Shalwar list.
-    if (variantsLoading) return
+    if (variantsLoading || hasStartedInitialProductLoad.current) return
+    hasStartedInitialProductLoad.current = true
     void reload()
   }, [reload, variantsLoading])
 
@@ -748,16 +783,17 @@ export default function ProductsDetailsPageClient() {
   const handleSubmit = async (values: ProductDetailInput) => {
     setSubmitting(true)
     try {
+      let savedProduct: ProductDetail
       if (editing) {
-        const updated = await updateProductDetail(editing.id, values, garmentTypeRows)
-        setEditing(updated)
+        savedProduct = await updateProductDetail(editing.id, values, garmentTypeRows)
       } else {
-        const created = await createProductDetail(values, garmentTypeRows)
+        savedProduct = await createProductDetail(values, garmentTypeRows)
         // Stay on the created record so Save can continue editing (variants, etc.).
         setDuplicateFrom(null)
-        setEditing(created)
       }
-      await reload()
+      setEditing(savedProduct)
+      upsertProductInList(savedProduct)
+      void reload()
     } finally {
       setSubmitting(false)
     }

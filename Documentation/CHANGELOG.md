@@ -2,6 +2,13 @@
 
 All notable changes to Trends WD Size Chart System are documented here.
 
+## [1.5.1] — 2026-12-30
+
+### Changed
+- Products Details now shows product rows as soon as they load instead of waiting for the POS Brand lookup. Brand data fills in the background, and outdated lookups cannot overwrite a newer refresh.
+- Products Details fetches product rows alongside variant settings. POS Brand lookup uses indexed exact Item Code matches with a case-insensitive fallback and bounded concurrent batches.
+- Adding or editing a product updates the visible list from the saved result immediately; the full list refresh continues in the background.
+
 ## [1.5.0] — 2026-12-24
 
 ### Added

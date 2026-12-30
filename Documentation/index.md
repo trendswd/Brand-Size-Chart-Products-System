@@ -2,8 +2,8 @@
 
 | Field | Value |
 |-------|--------|
-| Version | 1.5.0 |
-| Released | 2026-12-24 |
+| Version | 1.5.1 |
+| Released | 2026-12-30 |
 | Category | Web application |
 
 ## Live demo

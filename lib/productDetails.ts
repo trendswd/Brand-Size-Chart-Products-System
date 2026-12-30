@@ -270,15 +270,15 @@ export function formatProductPrice(value: number | null): string {
   return value.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })
 }
 
-export async function fetchProductDetails(garmentTypeRows: GarmentTypeRow[]): Promise<ProductDetail[]> {
+export type ProductDetailRow = Record<string, unknown>
+
+export async function fetchProductDetailRows(): Promise<ProductDetailRow[]> {
   const first = await supabase
     .from('product_details')
     .select(PRODUCT_DETAIL_SELECT)
     .order('updated_at', { ascending: false })
     .order('title', { ascending: true })
-  if (!first.error) {
-    return (first.data ?? []).map((row) => rowToProductDetail(row as Record<string, unknown>, garmentTypeRows))
-  }
+  if (!first.error) return (first.data ?? []) as ProductDetailRow[]
   if (!isMissingSizeChartRequiredColumn(first.error.message)) throw new Error(first.error.message)
 
   const second = await supabase
@@ -287,7 +287,19 @@ export async function fetchProductDetails(garmentTypeRows: GarmentTypeRow[]): Pr
     .order('updated_at', { ascending: false })
     .order('title', { ascending: true })
   if (second.error) throw new Error(second.error.message)
-  return (second.data ?? []).map((row) => rowToProductDetail(row as Record<string, unknown>, garmentTypeRows))
+  return (second.data ?? []) as ProductDetailRow[]
+}
+
+export function normalizeProductDetailRows(
+  rows: ProductDetailRow[],
+  garmentTypeRows: GarmentTypeRow[]
+): ProductDetail[] {
+  return rows.map((row) => rowToProductDetail(row, garmentTypeRows))
+}
+
+export async function fetchProductDetails(garmentTypeRows: GarmentTypeRow[]): Promise<ProductDetail[]> {
+  const rows = await fetchProductDetailRows()
+  return normalizeProductDetailRows(rows, garmentTypeRows)
 }
 
 export async function createProductDetail(
