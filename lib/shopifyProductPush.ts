@@ -1,5 +1,6 @@
 import { parseCollectionHandles, type ProductDetail } from '@/lib/productDetails'
 import type { ProductVariantRow } from '@/lib/productVariants'
+import type { PosStockItem } from '@/lib/posStock'
 import { getShopifyAccessToken, normalizeShopifySku } from '@/lib/shopify'
 import { getResolvedShopifyStoreDomainSync } from '@/lib/shopifyStores'
 import { getShopifyStoreContextDomain } from '@/lib/shopifyStoreContext'
@@ -209,7 +210,7 @@ type ShopifyProductVariantReferencesResponse = {
       node?: {
         sku?: string | null
         product?: { id?: string | null; title?: string | null; handle?: string | null } | null
-      } | null>
+      } | null
     }>
   }
 }
@@ -833,10 +834,11 @@ async function fetchShopifyVariantReferences(): Promise<{
   let cursor: string | null = null
 
   for (;;) {
-    const data = await runShopifyGraphql<ShopifyProductVariantReferencesResponse>(
+    const data: ShopifyProductVariantReferencesResponse =
+      await runShopifyGraphql<ShopifyProductVariantReferencesResponse>(
       SHOPIFY_SKU_PRODUCT_REFERENCES_QUERY,
       { cursor, query: SHOPIFY_VARIANTS_STATUS_QUERY }
-    )
+      )
     const connection = data.productVariants
     for (const edge of connection?.edges ?? []) {
       const sku = normalizeShopifySku(edge?.node?.sku)
@@ -923,16 +925,18 @@ async function fetchShopifyProductVariantConfiguration(
   const variants: ShopifyVariantUpdateSelectedOption[][] = []
 
   for (;;) {
-    const data = await runShopifyGraphql<ShopifyProductVariantOptionsResponse>(
+    const data: ShopifyProductVariantOptionsResponse =
+      await runShopifyGraphql<ShopifyProductVariantOptionsResponse>(
       SHOPIFY_PRODUCT_VARIANTS_QUERY,
       { id: productId, cursor }
-    )
-    if (!data.product) throw new Error('The selected Shopify product could not be found.')
-    product = data.product
-    for (const edge of product.variants?.edges ?? []) {
+      )
+    const currentProduct = data.product
+    if (!currentProduct) throw new Error('The selected Shopify product could not be found.')
+    product = currentProduct
+    for (const edge of currentProduct.variants?.edges ?? []) {
       variants.push(edge?.node?.selectedOptions ?? [])
     }
-    const pageInfo = product.variants?.pageInfo
+    const pageInfo = currentProduct.variants?.pageInfo
     if (!pageInfo?.hasNextPage) break
     cursor = pageInfo.endCursor ?? null
     if (!cursor) break

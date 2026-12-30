@@ -6,9 +6,10 @@
 - Products filters and Women/Kids Size Chart list recapture: 2026-12-24 from the production app, showing the Brand filter
 - Products Details Shopify color mode recapture: 2026-12-30 from the production app, showing the choice between one product with color variants and separate products per color
 - Products Details Shopify coverage recapture: 2026-12-30 from the production app, showing the red missing-variant indicator beside **Updated**
+- Products Details Shopify variant update recapture: 2026-12-30 from the production app, showing the missing-variant review before adding variants
 - Base URL: http://localhost:3001
 - User: admin@admin.com
-- Count: 26 PNG files
+- Count: 27 PNG files
 
 | # | File | Route | What | Notes |
 |---|------|-------|------|-------|
@@ -38,3 +39,4 @@
 | 24 | 24-str-stock-shopify-store.png | `/str-stock` | STR Stock Actions with Verify Shopify (Brand routing) |  |
 | 25 | 25-products-shopify-color-modes.png | `/products-details` | Shopify color creation options | One combined product is selected by default; separate products are available for multi-color entries. |
 | 26 | 26-products-shopify-coverage.png | `/products-details` | Updated product with missing Shopify variant coverage | The red dot beside **Updated** indicates that POS variants are missing from Shopify. |
+| 27 | 27-products-shopify-variant-update.png | `/products-details` | Review and confirm missing Shopify variants | Review target product and missing POS variants before adding them to the existing Shopify product. |

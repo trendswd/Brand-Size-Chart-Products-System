@@ -815,11 +815,11 @@ export default function ProductsDetailsPageClient() {
   }
 
   const applyShopifyVariantUpdateFromModal = async () => {
-    if (shopifyVariantUpdateModal?.phase !== 'confirm' || !shopifyVariantUpdateModal.preview.targetProduct) {
-      return
-    }
+    if (shopifyVariantUpdateModal?.phase !== 'confirm') return
     const { product, preview } = shopifyVariantUpdateModal
-    const targetProductId = preview.targetProduct.productId
+    const targetProduct = preview.targetProduct
+    if (!targetProduct) return
+    const targetProductId = targetProduct.productId
     setUpdatingShopifyVariantsRowId(product.id)
     setShopifyVariantUpdateModal({ phase: 'updating', product, preview })
     try {
