@@ -2267,7 +2267,7 @@ export default function ProductsDetailsPageClient() {
           aria-labelledby="shopify-variant-update-modal-title"
           onClick={closeShopifyVariantUpdateModal}
         >
-          <div className={`${formModalPanelClass} max-w-lg`} onClick={(event) => event.stopPropagation()}>
+          <div className={`${formModalPanelClass} max-w-2xl`} onClick={(event) => event.stopPropagation()}>
             {shopifyVariantUpdateModal.phase === 'loading' ||
             shopifyVariantUpdateModal.phase === 'loading-target' ? (
               <>
@@ -2389,20 +2389,26 @@ export default function ProductsDetailsPageClient() {
                       </p>
                     </div>
                     {shopifyVariantUpdateModal.preview.variantsToAdd.length > 0 ? (
-                      <div className="max-h-56 overflow-y-auto rounded-md border border-gray-200 dark:border-gray-600">
-                        <div className="sticky top-0 grid grid-cols-[1fr_1fr_1.2fr] gap-2 bg-gray-100 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-700 dark:text-gray-300">
+                      <div className="max-h-56 overflow-auto rounded-md border border-gray-200 dark:border-gray-600">
+                        <div className="sticky top-0 z-10 grid min-w-[32rem] grid-cols-[0.8fr_0.45fr_1.2fr_1fr_0.45fr] gap-2 bg-gray-100 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-700 dark:text-gray-300">
                           <span>Color</span>
                           <span>Size</span>
                           <span>SKU</span>
+                          <span>Barcode</span>
+                          <span>Quantity</span>
                         </div>
                         {shopifyVariantUpdateModal.preview.variantsToAdd.map((variant) => (
                           <div
                             key={variant.sku}
-                            className="grid grid-cols-[1fr_1fr_1.2fr] gap-2 border-t border-gray-100 px-3 py-2 text-xs text-gray-700 dark:border-gray-700 dark:text-gray-200"
+                            className="grid min-w-[32rem] grid-cols-[0.8fr_0.45fr_1.2fr_1fr_0.45fr] gap-2 border-t border-gray-100 px-3 py-2 text-xs text-gray-700 dark:border-gray-700 dark:text-gray-200"
                           >
                             <span className="truncate">{variant.color}</span>
                             <span className="truncate">{variant.size || '—'}</span>
-                            <span className="truncate font-mono">{variant.sku}</span>
+                            <span className="truncate font-mono" title={variant.sku}>{variant.sku}</span>
+                            <span className="truncate font-mono" title={variant.barcode}>
+                              {variant.barcode || '—'}
+                            </span>
+                            <span className="truncate">{variant.quantity || '0'}</span>
                           </div>
                         ))}
                       </div>

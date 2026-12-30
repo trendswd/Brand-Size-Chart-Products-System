@@ -11,6 +11,7 @@ All notable changes to Trends WD Size Chart System are documented here.
 - **Create on Shopify** now lets you keep every color as a variant on one product or create a separate Shopify product per color, retaining that color’s size variants.
 - Products Details checks POS variant SKUs against Shopify in the background. A red dot beside **Updated** marks variants missing from Shopify; an amber dot means coverage could not be verified.
 - Red-dot products now offer **Update on Shopify** to add missing POS variants to an existing Shopify product without changing its title or current variants. The product with the most matched SKUs is selected; ties prompt for a choice.
+- Shopify variant update preview now shows each missing variant’s color, size, SKU, barcode, and quantity; available barcodes are sent with the new variants.
 
 ## [1.5.0] — 2026-12-24
 

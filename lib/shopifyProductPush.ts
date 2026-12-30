@@ -282,7 +282,7 @@ export type ShopifyVariantUpdatePreview = {
   candidates: ShopifyVariantUpdateCandidate[]
   selectionRequired: boolean
   targetProduct: ShopifyVariantUpdateCandidate | null
-  variantsToAdd: Array<Pick<ProductVariantRow, 'color' | 'size' | 'sku'>>
+  variantsToAdd: Array<Pick<ProductVariantRow, 'color' | 'size' | 'sku' | 'barcode' | 'quantity'>>
   skippedNoSkuCount: number
 }
 
@@ -1040,6 +1040,8 @@ async function prepareShopifyVariantUpdate(
           color: row.color,
           size: row.size,
           sku: row.sku,
+          barcode: row.barcode,
+          quantity: row.quantity,
         })),
         skippedNoSkuCount,
       },
@@ -1114,6 +1116,8 @@ async function prepareShopifyVariantUpdate(
         color: row.color,
         size: row.size,
         sku: row.sku,
+        barcode: row.barcode,
+        quantity: row.quantity,
       })),
       skippedNoSkuCount,
     },
