@@ -4,9 +4,10 @@
 - Dashboard recapture: 2026-12-24 from the production app at http://localhost:3000, including the side-by-side dashboard panels, title info icons, the unique-name POS items not on any website attention row, and the Stuff/Category grouping panel
 - Add Product and Size Chart Shopify recapture: 2026-12-24 from the production app, showing Brand-matched collections and Update at Shopify product lists without a store picker
 - Products filters and Women/Kids Size Chart list recapture: 2026-12-24 from the production app, showing the Brand filter
+- Products Details Shopify color mode recapture: 2026-12-30 from the production app, showing the choice between one product with color variants and separate products per color
 - Base URL: http://localhost:3001
 - User: admin@admin.com
-- Count: 24 PNG files
+- Count: 25 PNG files
 
 | # | File | Route | What | Notes |
 |---|------|-------|------|-------|
@@ -34,3 +35,4 @@
 | 22 | 22-pos-stock-shopify-store.png | `/pos-stock` | POS Stock Actions with Verify Shopify (Brand routing) |  |
 | 23 | 23-str-stock.png | `/str-stock` | STR Stock list with seeded inventory |  |
 | 24 | 24-str-stock-shopify-store.png | `/str-stock` | STR Stock Actions with Verify Shopify (Brand routing) |  |
+| 25 | 25-products-shopify-color-modes.png | `/products-details` | Shopify color creation options | One combined product is selected by default; separate products are available for multi-color entries. |

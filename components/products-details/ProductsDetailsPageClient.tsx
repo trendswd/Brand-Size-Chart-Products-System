@@ -330,10 +330,33 @@ function productMatchesSearch(product: ProductDetail, query: string, brand = '')
   return fields.some((field) => field.trim().toLowerCase().includes(q))
 }
 
+function productColorNames(product: ProductDetail): string[] {
+  const colors = new Map<string, string>()
+  for (const variant of product.variants_data.rows) {
+    const color = variant.color.trim()
+    const key = color.toLowerCase()
+    if (key && !colors.has(key)) colors.set(key, color)
+  }
+  return [...colors.values()]
+}
+
+type ShopifyColorMode = 'single' | 'separate'
+
 type ShopifyCreateModalState =
-  | { phase: 'creating'; product: ProductDetail }
-  | { phase: 'success'; product: ProductDetail; result: CreateProductOnShopifyResult }
-  | { phase: 'error'; product: ProductDetail; message: string }
+  | { phase: 'confirm'; product: ProductDetail; colorMode: ShopifyColorMode }
+  | { phase: 'creating'; product: ProductDetail; colorMode: ShopifyColorMode }
+  | {
+      phase: 'success'
+      product: ProductDetail
+      colorMode: ShopifyColorMode
+      result: CreateProductOnShopifyResult
+    }
+  | {
+      phase: 'error'
+      product: ProductDetail
+      colorMode: ShopifyColorMode
+      message: string
+    }
 
 type BulkShopifyCreateFailure = {
   product: ProductDetail
@@ -554,7 +577,10 @@ export default function ProductsDetailsPageClient() {
   )
 
   const pushProductToShopify = useCallback(
-    async (row: ProductDetail): Promise<CreateProductOnShopifyResult> => {
+    async (
+      row: ProductDetail,
+      colorMode: ShopifyColorMode = 'single'
+    ): Promise<CreateProductOnShopifyResult> => {
       let sizeChartImageBase64: string | undefined
       let sizeChartImageFilename: string | undefined
 
@@ -577,6 +603,7 @@ export default function ProductsDetailsPageClient() {
 
       return createProductOnShopify({
         id: row.id,
+        colorMode,
         sizeChartImageBase64,
         sizeChartImageFilename,
       })
@@ -586,26 +613,28 @@ export default function ProductsDetailsPageClient() {
 
   const openCreateOnShopify = (row: ProductDetail) => {
     if (bulkShopifyCreateModal?.phase === 'running') return
-    void createOnShopify(row)
+    setShopifyCreateModal({ phase: 'confirm', product: row, colorMode: 'single' })
   }
 
-  const createOnShopify = async (row: ProductDetail) => {
+  const createOnShopify = async (row: ProductDetail, colorMode: ShopifyColorMode) => {
     if (bulkShopifyCreateModal?.phase === 'running') return
     setCreatingOnShopifyRowId(row.id)
-    setShopifyCreateModal({ phase: 'creating', product: row })
+    setShopifyCreateModal({ phase: 'creating', product: row, colorMode })
     setFormError(null)
     try {
-      const result = await pushProductToShopify(row)
-      await reload()
+      const result = await pushProductToShopify(row, colorMode)
+      void reload()
       setShopifyCreateModal({
         phase: 'success',
         product: { ...row, status: PRODUCT_STATUS.updated },
+        colorMode,
         result,
       })
     } catch (err) {
       setShopifyCreateModal({
         phase: 'error',
         product: row,
+        colorMode,
         message: err instanceof Error ? err.message : 'Failed to create product on Shopify.',
       })
     } finally {
@@ -1714,6 +1743,89 @@ export default function ProductsDetailsPageClient() {
           onClick={closeShopifyCreateModal}
         >
           <div className={`${formModalPanelClass} max-w-md`} onClick={(e) => e.stopPropagation()}>
+            {shopifyCreateModal.phase === 'confirm' ? (
+              <>
+                <FormModalHeader
+                  title="Create on Shopify"
+                  titleId="shopify-create-modal-title"
+                  subtitle={shopifyCreateModal.product.title}
+                  onClose={closeShopifyCreateModal}
+                />
+                <FormModalBody>
+                  <div className="space-y-3">
+                    <p className="text-sm text-gray-600 dark:text-gray-300">
+                      Choose how to create this product’s colors on Shopify.
+                    </p>
+                    <div className="space-y-2" role="radiogroup" aria-label="Shopify color setup">
+                      <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-600">
+                        <input
+                          type="radio"
+                          name="shopify-color-mode"
+                          value="single"
+                          checked={shopifyCreateModal.colorMode === 'single'}
+                          onChange={() =>
+                            setShopifyCreateModal((current) =>
+                              current?.phase === 'confirm' ? { ...current, colorMode: 'single' } : current
+                            )
+                          }
+                          className="mt-1 h-4 w-4 border-gray-300 text-primary-600 focus:ring-primary-500"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-200">
+                          <span className="block font-medium">One Shopify product</span>
+                          All colors stay together as color variants.
+                        </span>
+                      </label>
+                      <label
+                        className={`flex items-start gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-600 ${
+                          productColorNames(shopifyCreateModal.product).length < 2
+                            ? 'cursor-not-allowed opacity-60'
+                            : 'cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="shopify-color-mode"
+                          value="separate"
+                          checked={shopifyCreateModal.colorMode === 'separate'}
+                          disabled={productColorNames(shopifyCreateModal.product).length < 2}
+                          onChange={() =>
+                            setShopifyCreateModal((current) =>
+                              current?.phase === 'confirm' ? { ...current, colorMode: 'separate' } : current
+                            )
+                          }
+                          className="mt-1 h-4 w-4 border-gray-300 text-primary-600 focus:ring-primary-500"
+                        />
+                        <span className="text-sm text-gray-700 dark:text-gray-200">
+                          <span className="block font-medium">Separate Shopify product per color</span>
+                          {productColorNames(shopifyCreateModal.product).length >= 2
+                            ? `${productColorNames(shopifyCreateModal.product).length} products; each keeps its sizes as variants.`
+                            : 'Available when this product has at least two colors.'}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                </FormModalBody>
+                <FormModalFooter className="justify-end">
+                  <button
+                    type="button"
+                    onClick={closeShopifyCreateModal}
+                    className={formModalSecondaryButtonClass}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void createOnShopify(shopifyCreateModal.product, shopifyCreateModal.colorMode)
+                    }
+                    className={formModalPrimaryButtonClass}
+                  >
+                    Create on Shopify
+                  </button>
+                </FormModalFooter>
+              </>
+            ) : null}
+
             {shopifyCreateModal.phase === 'creating' ? (
               <>
                 <FormModalHeader
@@ -1727,7 +1839,9 @@ export default function ProductsDetailsPageClient() {
                   <div className="flex flex-col items-center gap-3 py-6 text-center">
                     <Loader2 className="h-10 w-10 animate-spin text-primary-600 dark:text-primary-400" aria-hidden />
                     <p className="text-sm text-gray-600 dark:text-gray-300">
-                      Matching this product’s POS Brand to the connected Shopify store and creating it as Draft…
+                      {shopifyCreateModal.colorMode === 'separate'
+                        ? `Creating ${productColorNames(shopifyCreateModal.product).length} color products on the connected store…`
+                        : 'Matching this product’s POS Brand to the connected Shopify store and creating it as Draft…'}
                     </p>
                   </div>
                 </FormModalBody>
@@ -1737,7 +1851,11 @@ export default function ProductsDetailsPageClient() {
             {shopifyCreateModal.phase === 'success' ? (
               <>
                 <FormModalHeader
-                  title="Created on Shopify"
+                  title={
+                    shopifyCreateModal.result.colorProducts
+                      ? `Created ${shopifyCreateModal.result.colorProducts.length} products on Shopify`
+                      : 'Created on Shopify'
+                  }
                   titleId="shopify-create-modal-title"
                   subtitle={shopifyCreateModal.product.title}
                   onClose={closeShopifyCreateModal}
@@ -1747,7 +1865,11 @@ export default function ProductsDetailsPageClient() {
                     <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-800 dark:bg-emerald-950/40">
                       <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
                       <div className="min-w-0 text-sm text-emerald-900 dark:text-emerald-100">
-                        <p className="font-medium">Product created successfully.</p>
+                        <p className="font-medium">
+                          {shopifyCreateModal.result.colorProducts
+                            ? `All ${shopifyCreateModal.result.colorProducts.length} color products were created successfully.`
+                            : 'Product created successfully.'}
+                        </p>
                         <p className="mt-1 text-emerald-800 dark:text-emerald-200">
                           Created as <strong>Draft</strong> with sales channels enabled. Set status to Active in Shopify
                           Admin when ready to go live.
@@ -1827,6 +1949,33 @@ export default function ProductsDetailsPageClient() {
                         <dd className="mt-0.5 font-mono text-gray-900 dark:text-gray-100">{shopifyCreateModal.result.handle}</dd>
                       </div>
                     </dl>
+                    {shopifyCreateModal.result.colorProducts ? (
+                      <div className="rounded-md border border-gray-200 p-3 dark:border-gray-600">
+                        <p className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                          Products by color
+                        </p>
+                        <ul className="space-y-2 text-sm">
+                          {shopifyCreateModal.result.colorProducts.map((colorProduct) => (
+                            <li
+                              key={colorProduct.productId}
+                              className="flex items-center justify-between gap-3"
+                            >
+                              <span className="min-w-0 truncate text-gray-900 dark:text-gray-100">
+                                {colorProduct.title}
+                              </span>
+                              <a
+                                href={colorProduct.adminUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="shrink-0 font-medium text-primary-700 hover:underline dark:text-primary-300"
+                              >
+                                Open
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                   </div>
                 </FormModalBody>
                 <FormModalFooter className="justify-end">
@@ -1864,7 +2013,9 @@ export default function ProductsDetailsPageClient() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => openCreateOnShopify(shopifyCreateModal.product)}
+                    onClick={() =>
+                      void createOnShopify(shopifyCreateModal.product, shopifyCreateModal.colorMode)
+                    }
                     className={formModalPrimaryButtonClass}
                   >
                     Try again

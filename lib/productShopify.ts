@@ -2,6 +2,7 @@ import type { ShopifyProductCreateResult } from '@/lib/shopifyProductPush'
 
 export type CreateProductOnShopifyInput = {
   id: string
+  colorMode?: 'single' | 'separate'
   /** Raw base64 PNG for the linked size chart (no data-URL prefix). */
   sizeChartImageBase64?: string
   sizeChartImageFilename?: string
@@ -9,6 +10,7 @@ export type CreateProductOnShopifyInput = {
 
 export type CreateProductOnShopifyResult = ShopifyProductCreateResult & {
   brand?: string
+  colorProducts?: ShopifyProductCreateResult[]
 }
 
 export async function createProductOnShopify(

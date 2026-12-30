@@ -604,3 +604,58 @@ export async function createShopifyProductFromDetail(
 
   return result
 }
+
+export async function createShopifyProductsByColorFromDetail(
+  product: ProductDetail,
+  options?: { sizeChartImage?: ShopifySizeChartImageInput | null }
+): Promise<ShopifyProductCreateResult[]> {
+  const groups = new Map<string, { color: string; rows: ProductVariantRow[] }>()
+  for (const variant of product.variants_data.rows) {
+    const color = variant.color.trim()
+    const key = color.toLowerCase()
+    if (!key) continue
+    const group = groups.get(key) ?? { color, rows: [] }
+    group.rows.push(variant)
+    groups.set(key, group)
+  }
+  if (groups.size < 2) {
+    throw new Error('Separate product mode requires at least two colors with variants.')
+  }
+
+  const colorProducts = [...groups.values()].map(({ color, rows }) => {
+    const key = color.toLowerCase()
+    return {
+      ...product,
+      title: `${product.title.trim()} - ${color}`,
+      variants_data: {
+        ...product.variants_data,
+        colors: [color],
+        color_codes: { [key]: product.variants_data.color_codes[key] ?? '' },
+        rows,
+      },
+    }
+  })
+
+  const handles = colorProducts.map((colorProduct) =>
+    productToShopifyHandle(colorProduct.title, colorProduct.item_code)
+  )
+  if (new Set(handles).size !== handles.length) {
+    throw new Error('Some color names produce the same Shopify handle. Correct the color names and try again.')
+  }
+  await Promise.all(handles.map((handle) => assertShopifyHandleAvailable(handle)))
+
+  const results: ShopifyProductCreateResult[] = []
+  for (const colorProduct of colorProducts) {
+    try {
+      results.push(await createShopifyProductFromDetail(colorProduct, options))
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Shopify product creation failed.'
+      if (results.length === 0) throw err
+      const completedColors = results.map((result) => result.title).join(', ')
+      throw new Error(
+        `Created ${results.length} of ${colorProducts.length} color products (${completedColors}), but ${colorProduct.title} failed: ${message} Check Shopify before retrying because some products may already exist.`
+      )
+    }
+  }
+  return results
+}

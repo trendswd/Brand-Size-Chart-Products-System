@@ -13,7 +13,10 @@ import {
   normalizeMeasurementProfile,
   type GarmentTypeRow,
 } from '@/lib/sizeVariants'
-import { createShopifyProductFromDetail } from '@/lib/shopifyProductPush'
+import {
+  createShopifyProductFromDetail,
+  createShopifyProductsByColorFromDetail,
+} from '@/lib/shopifyProductPush'
 import { resolveShopifyStoreForProductItemCode } from '@/lib/productShopifyStore'
 import { shopifyStoreErrorStatus } from '@/lib/shopifyStoreAction'
 import { runWithShopifyStoreDomain } from '@/lib/shopifyStoreContext'
@@ -101,13 +104,19 @@ export async function POST(request: NextRequest) {
   let productId = ''
   let sizeChartImageBase64 = ''
   let sizeChartImageFilename = ''
+  let colorMode: 'single' | 'separate' = 'single'
   try {
     const body = (await request.json().catch(() => ({}))) as {
       id?: string
+      colorMode?: unknown
       sizeChartImageBase64?: string
       sizeChartImageFilename?: string
     }
     productId = typeof body.id === 'string' ? body.id.trim() : ''
+    if (body.colorMode !== undefined && body.colorMode !== 'single' && body.colorMode !== 'separate') {
+      return NextResponse.json({ error: 'Color mode is invalid.' }, { status: 400, headers: NO_STORE_HEADERS })
+    }
+    colorMode = body.colorMode === 'separate' ? 'separate' : 'single'
     sizeChartImageBase64 =
       typeof body.sizeChartImageBase64 === 'string' ? body.sizeChartImageBase64.trim() : ''
     sizeChartImageFilename =
@@ -153,17 +162,21 @@ export async function POST(request: NextRequest) {
     })
     const product = rowToProductDetail(data as Record<string, unknown>, garmentTypeRows)
     const { brand, store } = await resolveShopifyStoreForProductItemCode(product.item_code)
-    const result = await runWithShopifyStoreDomain(store.domain, () =>
-      createShopifyProductFromDetail(product, {
-        sizeChartImage: sizeChartImageBase64
-          ? {
-              base64: sizeChartImageBase64,
-              filename: sizeChartImageFilename || undefined,
-              alt: `${product.title} size chart`,
-            }
-          : null,
-      })
+    const createOptions = {
+      sizeChartImage: sizeChartImageBase64
+        ? {
+            base64: sizeChartImageBase64,
+            filename: sizeChartImageFilename || undefined,
+            alt: `${product.title} size chart`,
+          }
+        : null,
+    }
+    const colorProducts = await runWithShopifyStoreDomain(store.domain, () =>
+      colorMode === 'separate'
+        ? createShopifyProductsByColorFromDetail(product, createOptions)
+        : createShopifyProductFromDetail(product, createOptions).then((result) => [result])
     )
+    const result = colorProducts[0]
 
     // Product is live on Shopify — mark it Updated so Create on Shopify is hidden.
     const { error: productStatusError } = await getSupabaseAdmin()
@@ -192,6 +205,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         ...result,
+        colorProducts: colorMode === 'separate' ? colorProducts : undefined,
         storeName: store.shop_name || store.domain,
         storeDomain: store.domain,
         brand,
