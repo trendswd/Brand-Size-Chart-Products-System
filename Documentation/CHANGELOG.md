@@ -9,6 +9,7 @@ All notable changes to Trends WD Size Chart System are documented here.
 - Products Details fetches product rows alongside variant settings. POS Brand lookup uses indexed exact Item Code matches with a case-insensitive fallback and bounded concurrent batches.
 - Adding or editing a product updates the visible list from the saved result immediately; the full list refresh continues in the background.
 - **Create on Shopify** now lets you keep every color as a variant on one product or create a separate Shopify product per color, retaining that color’s size variants.
+- Products Details checks POS variant SKUs against Shopify in the background. A red dot beside **Updated** marks variants missing from Shopify; an amber dot means coverage could not be verified.
 
 ## [1.5.0] — 2026-12-24
 

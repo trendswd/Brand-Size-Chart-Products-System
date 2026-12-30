@@ -1,6 +1,6 @@
 import { parseCollectionHandles, type ProductDetail } from '@/lib/productDetails'
 import type { ProductVariantRow } from '@/lib/productVariants'
-import { getShopifyAccessToken } from '@/lib/shopify'
+import { getShopifyAccessToken, normalizeShopifySku } from '@/lib/shopify'
 import { getResolvedShopifyStoreDomainSync } from '@/lib/shopifyStores'
 import { getShopifyStoreContextDomain } from '@/lib/shopifyStoreContext'
 import { resolveShopifyStoreDomain } from '@/lib/shopifyStoresServer'
@@ -24,6 +24,75 @@ const PRODUCT_BY_HANDLE_QUERY = `
     productByHandle(handle: $handle) {
       id
       handle
+      title
+    }
+  }
+`
+
+const SHOPIFY_VARIANTS_STATUS_QUERY =
+  '(product_status:active OR product_status:draft OR product_status:archived)'
+
+const SHOPIFY_SKU_PRODUCT_REFERENCES_QUERY = `
+  query ProductVariantReferences($cursor: String, $query: String) {
+    productVariants(first: 250, after: $cursor, query: $query) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      edges {
+        node {
+          sku
+          product {
+            id
+            title
+            handle
+          }
+        }
+      }
+    }
+  }
+`
+
+const SHOPIFY_PRODUCT_VARIANTS_QUERY = `
+  query ProductVariantOptions($id: ID!, $cursor: String) {
+    product(id: $id) {
+      id
+      title
+      handle
+      options {
+        name
+        values
+      }
+      variants(first: 250, after: $cursor) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        edges {
+          node {
+            sku
+            selectedOptions {
+              name
+              value
+            }
+          }
+        }
+      }
+    }
+  }
+`
+
+const PRODUCT_VARIANTS_BULK_CREATE_MUTATION = `
+  mutation ProductVariantsBulkCreate($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+    productVariantsBulkCreate(productId: $productId, variants: $variants, strategy: DEFAULT) {
+      productVariants {
+        id
+        sku
+      }
+      userErrors {
+        field
+        message
+      }
     }
   }
 `
@@ -114,7 +183,57 @@ const PUBLISHABLE_PUBLISH_MUTATION = `
 `
 
 type ProductByHandleResponse = {
-  productByHandle?: { id?: string | null; handle?: string | null } | null
+  productByHandle?: { id?: string | null; handle?: string | null; title?: string | null } | null
+}
+
+type ShopifyProductVariantReference = {
+  productId: string
+  handle: string
+  title: string
+}
+
+type ShopifyVariantUpdateOption = {
+  name?: string | null
+  values?: string[] | null
+}
+
+type ShopifyVariantUpdateSelectedOption = {
+  name?: string | null
+  value?: string | null
+}
+
+type ShopifyProductVariantReferencesResponse = {
+  productVariants?: {
+    pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }
+    edges?: Array<{
+      node?: {
+        sku?: string | null
+        product?: { id?: string | null; title?: string | null; handle?: string | null } | null
+      } | null>
+    }>
+  }
+}
+
+type ShopifyProductVariantOptionsResponse = {
+  product?: {
+    id?: string | null
+    title?: string | null
+    handle?: string | null
+    options?: ShopifyVariantUpdateOption[] | null
+    variants?: {
+      pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }
+      edges?: Array<{
+        node?: { sku?: string | null; selectedOptions?: ShopifyVariantUpdateSelectedOption[] | null } | null
+      }>
+    } | null
+  } | null
+}
+
+type ShopifyProductVariantsBulkCreateResponse = {
+  productVariantsBulkCreate?: {
+    productVariants?: Array<{ id?: string | null; sku?: string | null } | null> | null
+    userErrors?: Array<{ field?: string[] | null; message?: string | null }>
+  }
 }
 
 type PrimaryLocationResponse = {
@@ -149,6 +268,35 @@ export type ShopifyProductCreateResult = {
   storeName?: string
   storeDomain?: string
 }
+
+export type ShopifyVariantUpdateCandidate = {
+  productId: string
+  handle: string
+  title: string
+  adminUrl: string
+  matchedSkuCount: number
+}
+
+export type ShopifyVariantUpdatePreview = {
+  candidates: ShopifyVariantUpdateCandidate[]
+  selectionRequired: boolean
+  targetProduct: ShopifyVariantUpdateCandidate | null
+  variantsToAdd: Array<Pick<ProductVariantRow, 'color' | 'size' | 'sku'>>
+  skippedNoSkuCount: number
+}
+
+export type ShopifyVariantUpdateResult = {
+  productId: string
+  handle: string
+  title: string
+  adminUrl: string
+  addedVariantCount: number
+}
+
+export type ShopifyVariantUpdateSource = Pick<
+  ProductDetail,
+  'title' | 'item_code' | 'sale_price' | 'retail_price' | 'variant_grams'
+>
 
 type CollectionByHandleResponse = {
   collectionByHandle?: { id?: string | null; handle?: string | null; title?: string | null } | null
@@ -231,7 +379,10 @@ function uniqueOptionValues(rows: ProductVariantRow[], field: 'color' | 'size'):
   return out
 }
 
-function resolveVariantPrices(product: ProductDetail, variant: ProductVariantRow): { sale: string; retail: string } {
+function resolveVariantPrices(
+  product: Pick<ProductDetail, 'sale_price' | 'retail_price'>,
+  variant: ProductVariantRow
+): { sale: string; retail: string } {
   const sale =
     variant.sale_price.trim() !== ''
       ? variant.sale_price.trim()
@@ -658,4 +809,412 @@ export async function createShopifyProductsByColorFromDetail(
     }
   }
   return results
+}
+
+type PendingShopifyVariant = {
+  key: string
+  row: ProductVariantRow
+}
+
+type ShopifyProductVariantConfiguration = {
+  id: string
+  title: string
+  handle: string
+  options: ShopifyVariantUpdateOption[]
+  variants: ShopifyVariantUpdateSelectedOption[][]
+}
+
+async function fetchShopifyVariantReferences(): Promise<{
+  skuSet: Set<string>
+  productsBySku: Map<string, ShopifyProductVariantReference[]>
+}> {
+  const skuSet = new Set<string>()
+  const productsBySku = new Map<string, ShopifyProductVariantReference[]>()
+  let cursor: string | null = null
+
+  for (;;) {
+    const data = await runShopifyGraphql<ShopifyProductVariantReferencesResponse>(
+      SHOPIFY_SKU_PRODUCT_REFERENCES_QUERY,
+      { cursor, query: SHOPIFY_VARIANTS_STATUS_QUERY }
+    )
+    const connection = data.productVariants
+    for (const edge of connection?.edges ?? []) {
+      const sku = normalizeShopifySku(edge?.node?.sku)
+      const productId = String(edge?.node?.product?.id ?? '').trim()
+      if (!sku || !productId) continue
+      skuSet.add(sku)
+      const reference: ShopifyProductVariantReference = {
+        productId,
+        title: String(edge?.node?.product?.title ?? '').trim(),
+        handle: String(edge?.node?.product?.handle ?? '').trim(),
+      }
+      const references = productsBySku.get(sku) ?? []
+      if (!references.some((item) => item.productId === productId)) references.push(reference)
+      productsBySku.set(sku, references)
+    }
+
+    if (!connection?.pageInfo?.hasNextPage) break
+    cursor = connection.pageInfo.endCursor ?? null
+    if (!cursor) break
+  }
+
+  return { skuSet, productsBySku }
+}
+
+function buildShopifyVariantUpdateCandidate(
+  reference: ShopifyProductVariantReference,
+  matchedSkuCount: number
+): ShopifyVariantUpdateCandidate {
+  return {
+    ...reference,
+    adminUrl: shopifyProductAdminUrl(reference.productId),
+    matchedSkuCount,
+  }
+}
+
+function buildPendingShopifyVariants(
+  product: ShopifyVariantUpdateSource,
+  posRows: PosStockItem[],
+  shopifySkuSet: Set<string>
+): { variants: PendingShopifyVariant[]; skippedNoSkuCount: number } {
+  const variantsBySku = new Map<string, PendingShopifyVariant>()
+  let skippedNoSkuCount = 0
+
+  for (const posRow of posRows) {
+    const sku = normalizeShopifySku(posRow.sku)
+    if (!sku) {
+      skippedNoSkuCount += 1
+      continue
+    }
+    if (shopifySkuSet.has(sku)) continue
+
+    const color = posRow.color.trim()
+    const size = posRow.size.trim()
+    if (!color) throw new Error(`POS variant ${sku} has no color, so it cannot be added to Shopify.`)
+
+    const row: ProductVariantRow = {
+      color,
+      size,
+      sku: posRow.sku.trim(),
+      barcode: posRow.barcode.trim(),
+      sale_price: formatShopifyExportPrice(posRow.sale_price ?? product.sale_price),
+      retail_price: formatShopifyExportPrice(posRow.base_price ?? product.retail_price),
+      quantity: String(posRow.quantity),
+    }
+    const key = `${color.toLowerCase()}\0${size.toLowerCase()}`
+    const existing = variantsBySku.get(sku)
+    if (existing) {
+      if (existing.key !== key) {
+        throw new Error(`POS SKU ${sku} is assigned to more than one color or size.`)
+      }
+      continue
+    }
+    variantsBySku.set(sku, { key, row })
+  }
+
+  return { variants: [...variantsBySku.values()], skippedNoSkuCount }
+}
+
+async function fetchShopifyProductVariantConfiguration(
+  productId: string
+): Promise<ShopifyProductVariantConfiguration> {
+  let cursor: string | null = null
+  let product: ShopifyProductVariantOptionsResponse['product'] = null
+  const variants: ShopifyVariantUpdateSelectedOption[][] = []
+
+  for (;;) {
+    const data = await runShopifyGraphql<ShopifyProductVariantOptionsResponse>(
+      SHOPIFY_PRODUCT_VARIANTS_QUERY,
+      { id: productId, cursor }
+    )
+    if (!data.product) throw new Error('The selected Shopify product could not be found.')
+    product = data.product
+    for (const edge of product.variants?.edges ?? []) {
+      variants.push(edge?.node?.selectedOptions ?? [])
+    }
+    const pageInfo = product.variants?.pageInfo
+    if (!pageInfo?.hasNextPage) break
+    cursor = pageInfo.endCursor ?? null
+    if (!cursor) break
+  }
+
+  if (!product?.id || !product.title || !product.handle) {
+    throw new Error('Shopify returned incomplete information for the selected product.')
+  }
+
+  return {
+    id: product.id,
+    title: product.title,
+    handle: product.handle,
+    options: product.options ?? [],
+    variants,
+  }
+}
+
+function optionValue(
+  selectedOptions: ShopifyVariantUpdateSelectedOption[],
+  optionName: string
+): string {
+  return (
+    selectedOptions.find(
+      (option) => String(option.name ?? '').trim().toLowerCase() === optionName.toLowerCase()
+    )?.value ?? ''
+  )
+}
+
+async function prepareShopifyVariantUpdate(
+  product: ShopifyVariantUpdateSource,
+  posRows: PosStockItem[],
+  targetProductId?: string
+): Promise<{
+  preview: ShopifyVariantUpdatePreview
+  variants: ProductVariantRow[]
+  configuration: ShopifyProductVariantConfiguration | null
+}> {
+  const { skuSet, productsBySku } = await fetchShopifyVariantReferences()
+  const { variants: pendingVariants, skippedNoSkuCount } = buildPendingShopifyVariants(
+    product,
+    posRows,
+    skuSet
+  )
+  const countsByProduct = new Map<
+    string,
+    { reference: ShopifyProductVariantReference; skus: Set<string> }
+  >()
+  const posSkus = new Set(posRows.map((row) => normalizeShopifySku(row.sku)).filter(Boolean))
+
+  for (const sku of posSkus) {
+    for (const reference of productsBySku.get(sku) ?? []) {
+      const current = countsByProduct.get(reference.productId) ?? {
+        reference,
+        skus: new Set<string>(),
+      }
+      current.skus.add(sku)
+      countsByProduct.set(reference.productId, current)
+    }
+  }
+
+  let candidates = [...countsByProduct.values()]
+    .map(({ reference, skus }) => buildShopifyVariantUpdateCandidate(reference, skus.size))
+    .sort((a, b) => b.matchedSkuCount - a.matchedSkuCount || a.title.localeCompare(b.title))
+
+  if (candidates.length > 0) {
+    const maxMatches = candidates[0].matchedSkuCount
+    candidates = candidates.filter((candidate) => candidate.matchedSkuCount === maxMatches)
+  } else {
+    const handle = productToShopifyHandle(product.title, product.item_code)
+    const data = await runShopifyGraphql<ProductByHandleResponse>(PRODUCT_BY_HANDLE_QUERY, { handle })
+    const reference = data.productByHandle
+    if (!reference?.id || !reference.handle) {
+      throw new Error(
+        'No existing Shopify product was found from the POS SKUs or product handle. Create the Shopify product first.'
+      )
+    }
+    candidates = [
+      buildShopifyVariantUpdateCandidate(
+        {
+          productId: reference.id,
+          handle: reference.handle,
+          title: String(reference.title ?? product.title).trim(),
+        },
+        0
+      ),
+    ]
+  }
+
+  if (targetProductId && !candidates.some((candidate) => candidate.productId === targetProductId)) {
+    throw new Error('The selected Shopify product is no longer a valid match. Check coverage and try again.')
+  }
+
+  if (candidates.length > 1 && !targetProductId) {
+    return {
+      preview: {
+        candidates,
+        selectionRequired: true,
+        targetProduct: null,
+        variantsToAdd: pendingVariants.map(({ row }) => ({
+          color: row.color,
+          size: row.size,
+          sku: row.sku,
+        })),
+        skippedNoSkuCount,
+      },
+      variants: [],
+      configuration: null,
+    }
+  }
+
+  const targetProduct = targetProductId
+    ? candidates.find((candidate) => candidate.productId === targetProductId)!
+    : candidates[0]
+  const configuration = await fetchShopifyProductVariantConfiguration(targetProduct.productId)
+  const colorOption = configuration.options.find(
+    (option) => String(option.name ?? '').trim().toLowerCase() === 'color'
+  )
+  const sizeOption = configuration.options.find(
+    (option) => String(option.name ?? '').trim().toLowerCase() === 'size'
+  )
+  if (!colorOption?.name) {
+    throw new Error(
+      'The selected Shopify product has no Color option. Its option setup must be corrected before variants can be added.'
+    )
+  }
+  if (configuration.options.length > (sizeOption ? 2 : 1)) {
+    throw new Error(
+      'The selected Shopify product has additional options that POS cannot fill. No variants were added.'
+    )
+  }
+  if (!sizeOption && pendingVariants.some(({ row }) => row.size)) {
+    throw new Error(
+      'The selected Shopify product has no Size option for these POS variants. No variants were added.'
+    )
+  }
+  if (sizeOption && pendingVariants.some(({ row }) => !row.size)) {
+    throw new Error(
+      'Some POS variants have no size, but the selected Shopify product requires one. No variants were added.'
+    )
+  }
+
+  const existingCombinations = new Map<string, string>()
+  for (const selectedOptions of configuration.variants) {
+    const color = optionValue(selectedOptions, colorOption.name)
+    const size = sizeOption?.name ? optionValue(selectedOptions, sizeOption.name) : ''
+    if (color) {
+      existingCombinations.set(
+        `${color.toLowerCase()}\0${size.toLowerCase()}`,
+        selectedOptions.map((option) => option.value).join(' / ')
+      )
+    }
+  }
+  const incomingCombinations = new Set<string>()
+  for (const { key, row } of pendingVariants) {
+    if (existingCombinations.has(key)) {
+      throw new Error(
+        `Shopify already has the ${row.color}${row.size ? ` / ${row.size}` : ''} option combination on this product. No variants were added.`
+      )
+    }
+    if (incomingCombinations.has(key)) {
+      throw new Error(
+        `POS contains duplicate ${row.color}${row.size ? ` / ${row.size}` : ''} variants. Correct POS variants before updating Shopify.`
+      )
+    }
+    incomingCombinations.add(key)
+  }
+
+  return {
+    preview: {
+      candidates,
+      selectionRequired: false,
+      targetProduct,
+      variantsToAdd: pendingVariants.map(({ row }) => ({
+        color: row.color,
+        size: row.size,
+        sku: row.sku,
+      })),
+      skippedNoSkuCount,
+    },
+    variants: pendingVariants.map(({ row }) => row),
+    configuration,
+  }
+}
+
+export async function previewMissingShopifyVariants(
+  product: ShopifyVariantUpdateSource,
+  posRows: PosStockItem[],
+  targetProductId?: string
+): Promise<ShopifyVariantUpdatePreview> {
+  const { preview } = await prepareShopifyVariantUpdate(product, posRows, targetProductId)
+  return preview
+}
+
+export async function addMissingShopifyVariants(
+  product: ShopifyVariantUpdateSource,
+  posRows: PosStockItem[],
+  targetProductId?: string
+): Promise<ShopifyVariantUpdateResult> {
+  const { preview, variants, configuration } = await prepareShopifyVariantUpdate(
+    product,
+    posRows,
+    targetProductId
+  )
+  if (preview.selectionRequired || !preview.targetProduct || !configuration) {
+    throw new Error('Choose the Shopify product that should receive the missing variants.')
+  }
+  if (variants.length === 0) {
+    throw new Error('There are no missing POS variants with SKUs to add to Shopify.')
+  }
+
+  const colorOption = configuration.options.find(
+    (option) => String(option.name ?? '').trim().toLowerCase() === 'color'
+  )
+  const sizeOption = configuration.options.find(
+    (option) => String(option.name ?? '').trim().toLowerCase() === 'size'
+  )
+  if (!colorOption?.name) {
+    throw new Error('The selected Shopify product no longer has a Color option.')
+  }
+  const locationId = await fetchPrimaryShopifyLocationId()
+  const inputs = variants.map((variant) => {
+    const { sale, retail } = resolveVariantPrices(product, variant)
+    const input: Record<string, unknown> = {
+      optionValues: [
+        { optionName: colorOption.name, name: variant.color },
+        ...(sizeOption?.name ? [{ optionName: sizeOption.name, name: variant.size }] : []),
+      ],
+      inventoryItem: {
+        ...buildInventoryItemInput(product.variant_grams),
+        sku: variant.sku,
+      },
+      price: formatShopifyExportPrice(sale) || '0.00',
+      inventoryPolicy: 'DENY',
+      taxable: false,
+      inventoryQuantities: [
+        {
+          locationId,
+          name: 'available',
+          quantity: parseVariantQuantity(variant.quantity),
+        },
+      ],
+    }
+    const compareAtPrice = formatShopifyExportPrice(retail)
+    if (compareAtPrice) input.compareAtPrice = compareAtPrice
+    if (variant.barcode) input.barcode = variant.barcode
+    return input
+  })
+
+  const chunkSize = 50
+  let addedVariantCount = 0
+  for (let index = 0; index < inputs.length; index += chunkSize) {
+    const chunk = inputs.slice(index, index + chunkSize)
+    try {
+      const data = await runShopifyGraphql<ShopifyProductVariantsBulkCreateResponse>(
+        PRODUCT_VARIANTS_BULK_CREATE_MUTATION,
+        { productId: preview.targetProduct.productId, variants: chunk }
+      )
+      const payload = data.productVariantsBulkCreate
+      const createdCount = payload?.productVariants?.length ?? 0
+      addedVariantCount += createdCount
+      const errors = payload?.userErrors ?? []
+      if (errors.length > 0 || createdCount !== chunk.length) {
+        const details = errors.map((error) => error.message).filter(Boolean).join(' ')
+        throw new Error(details || 'Shopify did not confirm every requested variant.')
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Shopify variant creation failed.'
+      if (addedVariantCount > 0) {
+        throw new Error(
+          `Added ${addedVariantCount} of ${variants.length} variants to Shopify; the remaining variants failed: ${detail} Refresh coverage before retrying.`
+        )
+      }
+      throw error
+    }
+  }
+
+  return {
+    productId: configuration.id,
+    handle: configuration.handle,
+    title: configuration.title,
+    adminUrl: shopifyProductAdminUrl(configuration.id),
+    addedVariantCount,
+  }
 }

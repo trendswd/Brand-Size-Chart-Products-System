@@ -211,6 +211,22 @@ const VARIANTS_QUERY = `
   }
 `
 
+const SKU_ONLY_VARIANTS_QUERY = `
+  query ProductVariantSkus($cursor: String, $query: String) {
+    productVariants(first: 250, after: $cursor, query: $query) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      edges {
+        node {
+          sku
+        }
+      }
+    }
+  }
+`
+
 function preferShopifyProductStatus(
   existing: ShopifyProductStatus | undefined,
   next: ShopifyProductStatus
@@ -385,4 +401,45 @@ export async function fetchAllShopifySkus(
   }
 
   return index
+}
+
+/** Fetch only variant SKUs for coverage checks, avoiding inventory-level payloads. */
+export async function fetchAllShopifySkuValues(): Promise<Set<string>> {
+  const store = await resolveShopifyStoreDomain()
+  const token = await getShopifyAccessToken()
+  const skus = new Set<string>()
+  let cursor: string | null = null
+
+  while (true) {
+    const res = await fetch(`https://${store}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shopify-Access-Token': token,
+      },
+      body: JSON.stringify({
+        query: SKU_ONLY_VARIANTS_QUERY,
+        variables: { cursor, query: SHOPIFY_VARIANTS_STATUS_QUERY },
+      }),
+    })
+
+    const payload = (await res.json().catch(() => ({}))) as VariantsResponse
+    if (!res.ok) throw new Error(`Shopify API error (${res.status}).`)
+    if (payload.errors?.length) {
+      throw new Error(payload.errors.map((error) => error.message).filter(Boolean).join(' ') || 'Shopify GraphQL error.')
+    }
+
+    const connection = payload.data?.productVariants
+    const edges = connection?.edges ?? []
+    for (const edge of edges) {
+      const sku = normalizeShopifySku(edge.node?.sku)
+      if (sku) skus.add(sku)
+    }
+
+    if (!connection?.pageInfo?.hasNextPage) break
+    cursor = connection.pageInfo.endCursor ?? null
+    if (!cursor) break
+  }
+
+  return skus
 }

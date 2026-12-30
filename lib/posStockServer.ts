@@ -180,6 +180,10 @@ function escapeIlike(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')
 }
 
+function quoteFilterValue(value: string): string {
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
 /** Minimal PostgREST builder surface used by list filter/order helpers. */
 type PosStockListQueryBuilder = {
   or: (filters: string) => PosStockListQueryBuilder
@@ -540,6 +544,89 @@ export async function fetchPosStockRowsByNameServer(name: string): Promise<PosSt
   }
 
   return all
+}
+
+export type PosStockVariantCoverageRow = Pick<
+  PosStockItem,
+  'id' | 'name' | 'sku' | 'brand' | 'color' | 'size'
+>
+
+/**
+ * Load the lightweight POS variant fields for multiple product Item Codes.
+ * Names are batched to keep the background Shopify coverage request bounded.
+ */
+export async function fetchPosStockVariantRowsByNamesServer(
+  names: string[]
+): Promise<PosStockVariantCoverageRow[]> {
+  const uniqueNames = [...new Map(
+    names
+      .map((name) => String(name ?? '').trim())
+      .filter(Boolean)
+      .map((name) => [name.toLowerCase(), name])
+  ).values()]
+  if (!uniqueNames.length) return []
+
+  const admin = getSupabaseAdmin()
+  const chunks: string[][] = []
+  for (let index = 0; index < uniqueNames.length; index += 40) {
+    chunks.push(uniqueNames.slice(index, index + 40))
+  }
+
+  const rows: PosStockVariantCoverageRow[] = []
+  for (let index = 0; index < chunks.length; index += 5) {
+    const batchRows = await Promise.all(
+      chunks.slice(index, index + 5).map(async (chunk) => {
+        const fetchRows = async (
+          namesToFetch: string[],
+          caseInsensitive: boolean
+        ): Promise<PosStockVariantCoverageRow[]> => {
+          if (!namesToFetch.length) return []
+          const filters = namesToFetch
+            .map((name) => `name.ilike.${quoteFilterValue(escapeIlike(name))}`)
+            .join(',')
+          const found: PosStockVariantCoverageRow[] = []
+          let from = 0
+
+          for (;;) {
+            const baseQuery = admin.from('pos_stock').select('id, name, sku, brand, color, size')
+            const filteredQuery = caseInsensitive
+              ? baseQuery.or(filters)
+              : baseQuery.in('name', namesToFetch)
+            const { data, error } = await filteredQuery
+              .order('id', { ascending: true })
+              .range(from, from + FETCH_PAGE_SIZE - 1)
+
+            if (error) throw new Error(error.message)
+            const page = (data ?? []).map((row) => {
+              const value = row as Record<string, unknown>
+              return {
+                id: String(value.id ?? ''),
+                name: parseOptionalText(value.name),
+                sku: parseOptionalText(value.sku),
+                brand: parseOptionalText(value.brand),
+                color: parseOptionalText(value.color),
+                size: parseOptionalText(value.size),
+              }
+            })
+            found.push(...page)
+            if (page.length < FETCH_PAGE_SIZE) break
+            from += FETCH_PAGE_SIZE
+          }
+
+          return found
+        }
+
+        const exactRows = await fetchRows(chunk, false)
+        const exactNames = new Set(exactRows.map((row) => row.name.toLowerCase()))
+        const unmatched = chunk.filter((name) => !exactNames.has(name.toLowerCase()))
+        const fallbackRows = await fetchRows(unmatched, true)
+        return [...exactRows, ...fallbackRows]
+      })
+    )
+    for (const batch of batchRows) rows.push(...batch)
+  }
+
+  return rows
 }
 
 /**

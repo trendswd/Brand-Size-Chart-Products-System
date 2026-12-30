@@ -140,7 +140,7 @@ export type PosStockNameMatchSummary = {
 }
 
 /** Most common non-empty Brand across POS Stock rows for one Name. */
-export function posStockBrandFromRows(rows: PosStockItem[]): string {
+export function posStockBrandFromRows(rows: Array<Pick<PosStockItem, 'brand'>>): string {
   const counts = new Map<string, { brand: string; count: number }>()
   for (const row of rows) {
     const brand = String(row.brand ?? '').trim()

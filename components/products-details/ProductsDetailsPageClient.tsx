@@ -30,7 +30,16 @@ import {
   type ProductStatus,
 } from '@/lib/productDetails'
 import { downloadProductsShopifyCsv } from '@/lib/productShopifyExport'
-import { createProductOnShopify, type CreateProductOnShopifyResult } from '@/lib/productShopify'
+import {
+  applyShopifyVariantUpdate,
+  createProductOnShopify,
+  fetchProductShopifyColorCoverage,
+  requestShopifyVariantUpdatePreview,
+  type CreateProductOnShopifyResult,
+  type ProductShopifyColorCoverage,
+  type ShopifyVariantUpdatePreviewResponse,
+  type ShopifyVariantUpdateResultResponse,
+} from '@/lib/productShopify'
 import { invalidatePosStockCache } from '@/lib/posStock'
 import {
   fetchProductPosBrandsByItemCode,
@@ -378,6 +387,20 @@ type BulkShopifyCreateModalState =
       failed: BulkShopifyCreateFailure[]
     }
 
+type ShopifyVariantUpdateModalState =
+  | { phase: 'loading'; product: ProductDetail }
+  | {
+      phase: 'choosing'
+      product: ProductDetail
+      preview: ShopifyVariantUpdatePreviewResponse
+      selectedProductId: string
+    }
+  | { phase: 'loading-target'; product: ProductDetail }
+  | { phase: 'confirm'; product: ProductDetail; preview: ShopifyVariantUpdatePreviewResponse }
+  | { phase: 'updating'; product: ProductDetail; preview: ShopifyVariantUpdatePreviewResponse }
+  | { phase: 'success'; product: ProductDetail; result: ShopifyVariantUpdateResultResponse }
+  | { phase: 'error'; product: ProductDetail; message: string }
+
 export default function ProductsDetailsPageClient() {
   const { canEdit, canDelete } = useAuth()
   const { garmentTypeRows, sizesForCategory, loading: variantsLoading } = useSizeVariants()
@@ -388,6 +411,15 @@ export default function ProductsDetailsPageClient() {
   const [products, setProducts] = useState<ProductDetail[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [shopifyColorCoverage, setShopifyColorCoverage] = useState<
+    Record<string, ProductShopifyColorCoverage>
+  >({})
+  const [shopifyCoverageUnavailableIds, setShopifyCoverageUnavailableIds] = useState<Set<string>>(
+    () => new Set()
+  )
+  const [shopifyCoverageError, setShopifyCoverageError] = useState<string | null>(null)
+  const [shopifyCoverageRefreshCount, setShopifyCoverageRefreshCount] = useState(0)
+  const shopifyCoverageRequestId = useRef(0)
   const productReloadRequestId = useRef(0)
   const productDetailRowsRequest = useRef<ReturnType<typeof fetchProductDetailRows> | null>(null)
   const hasLoadedProducts = useRef(false)
@@ -409,7 +441,10 @@ export default function ProductsDetailsPageClient() {
   const [actionRowId, setActionRowId] = useState<string | null>(null)
   const [actionDropdownPos, setActionDropdownPos] = useState<{ top: number; left: number } | null>(null)
   const [creatingOnShopifyRowId, setCreatingOnShopifyRowId] = useState<string | null>(null)
+  const [updatingShopifyVariantsRowId, setUpdatingShopifyVariantsRowId] = useState<string | null>(null)
   const [shopifyCreateModal, setShopifyCreateModal] = useState<ShopifyCreateModalState | null>(null)
+  const [shopifyVariantUpdateModal, setShopifyVariantUpdateModal] =
+    useState<ShopifyVariantUpdateModalState | null>(null)
   const [bulkShopifyCreateModal, setBulkShopifyCreateModal] = useState<BulkShopifyCreateModalState | null>(
     null
   )
@@ -498,6 +533,47 @@ export default function ProductsDetailsPageClient() {
     return rows
   }, [products, searchNeedle, filters, productBrandsByItemCode])
 
+  const shopifyCoverageProductIdsKey = useMemo(
+    () =>
+      products
+        .filter(
+          (product) =>
+            normalizeProductStatus(product.status) === PRODUCT_STATUS.updated &&
+            product.item_code.trim()
+        )
+        .map((product) => product.id)
+        .sort()
+        .join(','),
+    [products]
+  )
+
+  useEffect(() => {
+    const requestId = ++shopifyCoverageRequestId.current
+    setShopifyColorCoverage({})
+    setShopifyCoverageUnavailableIds(new Set())
+    setShopifyCoverageError(null)
+    if (!shopifyCoverageProductIdsKey) return
+
+    void fetchProductShopifyColorCoverage(shopifyCoverageProductIdsKey.split(','))
+      .then((result) => {
+        if (requestId !== shopifyCoverageRequestId.current) return
+        setShopifyColorCoverage(result.coverageByProductId)
+        setShopifyCoverageUnavailableIds(new Set(result.unavailableProductIds))
+      })
+      .catch((error) => {
+        if (requestId !== shopifyCoverageRequestId.current) return
+        setShopifyCoverageError(
+          error instanceof Error ? error.message : 'Failed to check Shopify color coverage.'
+        )
+      })
+
+    return () => {
+      if (requestId === shopifyCoverageRequestId.current) {
+        shopifyCoverageRequestId.current += 1
+      }
+    }
+  }, [shopifyCoverageProductIdsKey, shopifyCoverageRefreshCount])
+
   const selectedProductsForShopify = useMemo(
     () =>
       products.filter(
@@ -535,6 +611,37 @@ export default function ProductsDetailsPageClient() {
 
   const needle = searchNeedle.trim()
   const hasActiveFiltersOrSearch = Boolean(needle) || activeFilterCount > 0
+  const renderShopifyCoverageIndicator = (productId: string) => {
+    const coverage = shopifyColorCoverage[productId]
+    if (coverage) {
+      const missingColors = coverage.missingColors.length
+        ? ` Missing colors: ${coverage.missingColors.join(', ')}.`
+        : ''
+      const title =
+        coverage.presentVariantCount > 0
+          ? `POS has ${coverage.missingVariantCount} variant(s) not found on Shopify.${missingColors}`
+          : `No POS variant SKUs were found on Shopify; ${coverage.missingVariantCount} variant(s) are missing.${missingColors}`
+      return (
+        <span
+          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-red-500 ring-2 ring-red-100 dark:ring-red-950"
+          role="img"
+          aria-label={title}
+          title={title}
+        />
+      )
+    }
+    if (shopifyCoverageUnavailableIds.has(productId)) {
+      return (
+        <span
+          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500 ring-2 ring-amber-100 dark:ring-amber-950"
+          role="img"
+          aria-label="Shopify variant coverage could not be verified"
+          title="Shopify variant coverage could not be verified for this product."
+        />
+      )
+    }
+    return null
+  }
 
   useEffect(() => {
     if (!filterOpen) return
@@ -560,10 +667,12 @@ export default function ProductsDetailsPageClient() {
       const spaceBelow = window.innerHeight - rect.bottom
       const canCreateOnShopify =
         allowEdit && normalizeProductStatus(row.status) !== PRODUCT_STATUS.updated
+      const canUpdateShopifyVariants = allowEdit && Boolean(shopifyColorCoverage[row.id])
       let menuItems = 2
       // Edit + Status + Duplicate
       if (allowEdit) menuItems += 3
       if (canCreateOnShopify) menuItems += 1
+      if (canUpdateShopifyVariants) menuItems += 1
       if (allowDelete) menuItems += 1
       const dropdownH = menuItems * 40 + 12
       const above = spaceBelow < dropdownH + 16
@@ -573,7 +682,7 @@ export default function ProductsDetailsPageClient() {
       })
       setActionRowId(row.id)
     },
-    [actionRowId, allowEdit, allowDelete, closeActionDropdown]
+    [actionRowId, allowEdit, allowDelete, closeActionDropdown, shopifyColorCoverage]
   )
 
   const pushProductToShopify = useCallback(
@@ -645,6 +754,99 @@ export default function ProductsDetailsPageClient() {
   const closeShopifyCreateModal = () => {
     if (shopifyCreateModal?.phase === 'creating') return
     setShopifyCreateModal(null)
+  }
+
+  const openShopifyVariantUpdate = async (row: ProductDetail) => {
+    if (
+      !allowEdit ||
+      !shopifyColorCoverage[row.id] ||
+      creatingOnShopifyRowId ||
+      updatingShopifyVariantsRowId ||
+      shopifyCreateModal ||
+      bulkShopifyBusy
+    ) {
+      return
+    }
+
+    setUpdatingShopifyVariantsRowId(row.id)
+    setShopifyVariantUpdateModal({ phase: 'loading', product: row })
+    try {
+      const preview = await requestShopifyVariantUpdatePreview(row.id)
+      if (preview.selectionRequired) {
+        setShopifyVariantUpdateModal({
+          phase: 'choosing',
+          product: row,
+          preview,
+          selectedProductId: preview.candidates[0]?.productId ?? '',
+        })
+      } else {
+        setShopifyVariantUpdateModal({ phase: 'confirm', product: row, preview })
+      }
+    } catch (error) {
+      setShopifyVariantUpdateModal({
+        phase: 'error',
+        product: row,
+        message: error instanceof Error ? error.message : 'Failed to prepare Shopify variant update.',
+      })
+    } finally {
+      setUpdatingShopifyVariantsRowId(null)
+    }
+  }
+
+  const reviewShopifyVariantUpdateTarget = async () => {
+    if (shopifyVariantUpdateModal?.phase !== 'choosing') return
+    const { product, selectedProductId } = shopifyVariantUpdateModal
+    if (!selectedProductId) return
+
+    setUpdatingShopifyVariantsRowId(product.id)
+    setShopifyVariantUpdateModal({ phase: 'loading-target', product })
+    try {
+      const preview = await requestShopifyVariantUpdatePreview(product.id, selectedProductId)
+      setShopifyVariantUpdateModal({ phase: 'confirm', product, preview })
+    } catch (error) {
+      setShopifyVariantUpdateModal({
+        phase: 'error',
+        product,
+        message: error instanceof Error ? error.message : 'Failed to inspect the selected Shopify product.',
+      })
+    } finally {
+      setUpdatingShopifyVariantsRowId(null)
+    }
+  }
+
+  const applyShopifyVariantUpdateFromModal = async () => {
+    if (shopifyVariantUpdateModal?.phase !== 'confirm' || !shopifyVariantUpdateModal.preview.targetProduct) {
+      return
+    }
+    const { product, preview } = shopifyVariantUpdateModal
+    const targetProductId = preview.targetProduct.productId
+    setUpdatingShopifyVariantsRowId(product.id)
+    setShopifyVariantUpdateModal({ phase: 'updating', product, preview })
+    try {
+      const result = await applyShopifyVariantUpdate(product.id, targetProductId)
+      setShopifyCoverageRefreshCount((count) => count + 1)
+      setShopifyVariantUpdateModal({ phase: 'success', product, result })
+    } catch (error) {
+      setShopifyCoverageRefreshCount((count) => count + 1)
+      setShopifyVariantUpdateModal({
+        phase: 'error',
+        product,
+        message: error instanceof Error ? error.message : 'Failed to add missing variants to Shopify.',
+      })
+    } finally {
+      setUpdatingShopifyVariantsRowId(null)
+    }
+  }
+
+  const closeShopifyVariantUpdateModal = () => {
+    if (
+      shopifyVariantUpdateModal?.phase === 'loading' ||
+      shopifyVariantUpdateModal?.phase === 'loading-target' ||
+      shopifyVariantUpdateModal?.phase === 'updating'
+    ) {
+      return
+    }
+    setShopifyVariantUpdateModal(null)
   }
 
   const openBulkCreateOnShopify = () => {
@@ -1226,6 +1428,11 @@ export default function ProductsDetailsPageClient() {
           </button>
         </div>
       ) : null}
+      {shopifyCoverageError ? (
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+          Shopify color coverage could not be checked: {shopifyCoverageError}
+        </div>
+      ) : null}
 
       <div
         className={`space-y-3 lg:hidden ${loading && filteredProducts.length > 0 ? 'pointer-events-none opacity-70' : ''}`}
@@ -1271,6 +1478,7 @@ export default function ProductsDetailsPageClient() {
                   <span className={productStatusBadgeClass(normalizeProductStatus(row.status))}>
                     {highlightMatch(normalizeProductStatus(row.status), needle)}
                   </span>
+                  {renderShopifyCoverageIndicator(row.id)}
                   {showActions ? (
                     <button
                       type="button"
@@ -1478,8 +1686,11 @@ export default function ProductsDetailsPageClient() {
                         {formatDisplayDate(row.updated_at)}
                       </td>
                       <td className="min-w-[7rem] whitespace-nowrap px-4 py-3 text-sm">
-                        <span className={productStatusBadgeClass(normalizeProductStatus(row.status))}>
-                          {highlightMatch(normalizeProductStatus(row.status), needle)}
+                        <span className="inline-flex items-center gap-2">
+                          <span className={productStatusBadgeClass(normalizeProductStatus(row.status))}>
+                            {highlightMatch(normalizeProductStatus(row.status), needle)}
+                          </span>
+                          {renderShopifyCoverageIndicator(row.id)}
                         </span>
                       </td>
                       {showActions ? (
@@ -1700,6 +1911,27 @@ export default function ProductsDetailsPageClient() {
                           <ShoppingBag className="h-4 w-4" aria-hidden />
                         )}
                         Create on Shopify
+                      </button>
+                    ) : null}
+                    {allowEdit && shopifyColorCoverage[row.id] ? (
+                      <button
+                        type="button"
+                        disabled={
+                          updatingShopifyVariantsRowId === row.id ||
+                          creatingOnShopifyRowId === row.id
+                        }
+                        onClick={() => {
+                          closeActionDropdown()
+                          void openShopifyVariantUpdate(row)
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-300 dark:hover:bg-gray-700"
+                      >
+                        {updatingShopifyVariantsRowId === row.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                        ) : (
+                          <ShoppingBag className="h-4 w-4" aria-hidden />
+                        )}
+                        Update on Shopify
                       </button>
                     ) : null}
                     <button
@@ -2019,6 +2251,275 @@ export default function ProductsDetailsPageClient() {
                     className={formModalPrimaryButtonClass}
                   >
                     Try again
+                  </button>
+                </FormModalFooter>
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {shopifyVariantUpdateModal ? (
+        <div
+          className={formModalOverlayClass}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="shopify-variant-update-modal-title"
+          onClick={closeShopifyVariantUpdateModal}
+        >
+          <div className={`${formModalPanelClass} max-w-lg`} onClick={(event) => event.stopPropagation()}>
+            {shopifyVariantUpdateModal.phase === 'loading' ||
+            shopifyVariantUpdateModal.phase === 'loading-target' ? (
+              <>
+                <FormModalHeader
+                  title="Checking Shopify variants"
+                  titleId="shopify-variant-update-modal-title"
+                  subtitle={shopifyVariantUpdateModal.product.title}
+                  onClose={closeShopifyVariantUpdateModal}
+                  closeDisabled
+                />
+                <FormModalBody>
+                  <div className="flex items-center gap-3 py-4 text-sm text-gray-600 dark:text-gray-300">
+                    <Loader2 className="h-5 w-5 animate-spin text-primary-600" aria-hidden />
+                    Matching POS SKUs and checking the existing Shopify product…
+                  </div>
+                </FormModalBody>
+              </>
+            ) : null}
+
+            {shopifyVariantUpdateModal.phase === 'choosing' ? (
+              <>
+                <FormModalHeader
+                  title="Choose the Shopify product"
+                  titleId="shopify-variant-update-modal-title"
+                  subtitle={shopifyVariantUpdateModal.product.title}
+                  onClose={closeShopifyVariantUpdateModal}
+                />
+                <FormModalBody>
+                  <div className="space-y-3">
+                    <p className="text-sm text-gray-600 dark:text-gray-300">
+                      More than one Shopify product matches the same number of existing POS SKUs. Choose which
+                      product should receive the missing variants.
+                    </p>
+                    <div className="max-h-64 space-y-2 overflow-y-auto">
+                      {shopifyVariantUpdateModal.preview.candidates.map((candidate) => (
+                        <label
+                          key={candidate.productId}
+                          className="flex cursor-pointer items-start gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-600"
+                        >
+                          <input
+                            type="radio"
+                            name="shopify-variant-target"
+                            value={candidate.productId}
+                            checked={shopifyVariantUpdateModal.selectedProductId === candidate.productId}
+                            onChange={() =>
+                              setShopifyVariantUpdateModal((current) =>
+                                current?.phase === 'choosing'
+                                  ? { ...current, selectedProductId: candidate.productId }
+                                  : current
+                              )
+                            }
+                            className="mt-1 h-4 w-4 border-gray-300 text-primary-600 focus:ring-primary-500"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium text-gray-900 dark:text-gray-100">
+                              {candidate.title}
+                            </span>
+                            <span className="mt-1 block truncate font-mono text-xs text-gray-500 dark:text-gray-400">
+                              {candidate.handle}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-xs text-gray-500 dark:text-gray-400">
+                            {candidate.matchedSkuCount} matching SKUs
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                    {shopifyVariantUpdateModal.preview.skippedNoSkuCount > 0 ? (
+                      <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                        {shopifyVariantUpdateModal.preview.skippedNoSkuCount} POS variant(s) have no SKU and cannot
+                        be added.
+                      </p>
+                    ) : null}
+                  </div>
+                </FormModalBody>
+                <FormModalFooter className="justify-end">
+                  <button
+                    type="button"
+                    onClick={closeShopifyVariantUpdateModal}
+                    className={formModalSecondaryButtonClass}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void reviewShopifyVariantUpdateTarget()}
+                    disabled={!shopifyVariantUpdateModal.selectedProductId}
+                    className={formModalPrimaryButtonClass}
+                  >
+                    Review variants
+                  </button>
+                </FormModalFooter>
+              </>
+            ) : null}
+
+            {shopifyVariantUpdateModal.phase === 'confirm' ? (
+              <>
+                <FormModalHeader
+                  title="Add missing variants to Shopify"
+                  titleId="shopify-variant-update-modal-title"
+                  subtitle={shopifyVariantUpdateModal.product.title}
+                  onClose={closeShopifyVariantUpdateModal}
+                />
+                <FormModalBody>
+                  <div className="space-y-3">
+                    <p className="text-sm text-gray-600 dark:text-gray-300">
+                      Only missing POS variants will be added to this existing Shopify product. Its title and
+                      current variants will stay unchanged.
+                    </p>
+                    <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-700/40">
+                      <p className="font-medium text-gray-900 dark:text-gray-100">
+                        {shopifyVariantUpdateModal.preview.targetProduct?.title}
+                      </p>
+                      <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                        {shopifyVariantUpdateModal.preview.storeName}
+                        {shopifyVariantUpdateModal.preview.targetProduct
+                          ? ` · ${shopifyVariantUpdateModal.preview.targetProduct.matchedSkuCount} matched POS SKUs`
+                          : ''}
+                      </p>
+                    </div>
+                    {shopifyVariantUpdateModal.preview.variantsToAdd.length > 0 ? (
+                      <div className="max-h-56 overflow-y-auto rounded-md border border-gray-200 dark:border-gray-600">
+                        <div className="sticky top-0 grid grid-cols-[1fr_1fr_1.2fr] gap-2 bg-gray-100 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-700 dark:text-gray-300">
+                          <span>Color</span>
+                          <span>Size</span>
+                          <span>SKU</span>
+                        </div>
+                        {shopifyVariantUpdateModal.preview.variantsToAdd.map((variant) => (
+                          <div
+                            key={variant.sku}
+                            className="grid grid-cols-[1fr_1fr_1.2fr] gap-2 border-t border-gray-100 px-3 py-2 text-xs text-gray-700 dark:border-gray-700 dark:text-gray-200"
+                          >
+                            <span className="truncate">{variant.color}</span>
+                            <span className="truncate">{variant.size || '—'}</span>
+                            <span className="truncate font-mono">{variant.sku}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                        No missing variants with SKUs are ready to add.
+                      </p>
+                    )}
+                    {shopifyVariantUpdateModal.preview.skippedNoSkuCount > 0 ? (
+                      <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                        {shopifyVariantUpdateModal.preview.skippedNoSkuCount} POS variant(s) have no SKU and will
+                        be skipped.
+                      </p>
+                    ) : null}
+                  </div>
+                </FormModalBody>
+                <FormModalFooter className="justify-end">
+                  <button
+                    type="button"
+                    onClick={closeShopifyVariantUpdateModal}
+                    className={formModalSecondaryButtonClass}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void applyShopifyVariantUpdateFromModal()}
+                    disabled={shopifyVariantUpdateModal.preview.variantsToAdd.length === 0}
+                    className={formModalPrimaryButtonClass}
+                  >
+                    Add {shopifyVariantUpdateModal.preview.variantsToAdd.length} variant
+                    {shopifyVariantUpdateModal.preview.variantsToAdd.length === 1 ? '' : 's'}
+                  </button>
+                </FormModalFooter>
+              </>
+            ) : null}
+
+            {shopifyVariantUpdateModal.phase === 'updating' ? (
+              <>
+                <FormModalHeader
+                  title="Updating Shopify product"
+                  titleId="shopify-variant-update-modal-title"
+                  subtitle={shopifyVariantUpdateModal.preview.targetProduct?.title}
+                  onClose={closeShopifyVariantUpdateModal}
+                  closeDisabled
+                />
+                <FormModalBody>
+                  <div className="flex items-center gap-3 py-4 text-sm text-gray-600 dark:text-gray-300">
+                    <Loader2 className="h-5 w-5 animate-spin text-primary-600" aria-hidden />
+                    Adding {shopifyVariantUpdateModal.preview.variantsToAdd.length} missing variants…
+                  </div>
+                </FormModalBody>
+              </>
+            ) : null}
+
+            {shopifyVariantUpdateModal.phase === 'success' ? (
+              <>
+                <FormModalHeader
+                  title="Shopify product updated"
+                  titleId="shopify-variant-update-modal-title"
+                  subtitle={shopifyVariantUpdateModal.product.title}
+                  onClose={closeShopifyVariantUpdateModal}
+                />
+                <FormModalBody>
+                  <div className="space-y-3">
+                    <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+                      Added {shopifyVariantUpdateModal.result.addedVariantCount} missing variant(s) to the existing
+                      Shopify product.
+                    </p>
+                    <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
+                      {shopifyVariantUpdateModal.result.title}
+                    </p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      {shopifyVariantUpdateModal.result.storeName}
+                    </p>
+                  </div>
+                </FormModalBody>
+                <FormModalFooter className="justify-end">
+                  <button
+                    type="button"
+                    onClick={closeShopifyVariantUpdateModal}
+                    className={formModalSecondaryButtonClass}
+                  >
+                    Close
+                  </button>
+                  <a
+                    href={shopifyVariantUpdateModal.result.adminUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={formModalPrimaryButtonClass}
+                  >
+                    Open in Shopify
+                  </a>
+                </FormModalFooter>
+              </>
+            ) : null}
+
+            {shopifyVariantUpdateModal.phase === 'error' ? (
+              <>
+                <FormModalHeader
+                  title="Shopify variant update failed"
+                  titleId="shopify-variant-update-modal-title"
+                  subtitle={shopifyVariantUpdateModal.product.title}
+                  onClose={closeShopifyVariantUpdateModal}
+                />
+                <FormModalBody>
+                  <p className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300">
+                    {shopifyVariantUpdateModal.message}
+                  </p>
+                </FormModalBody>
+                <FormModalFooter className="justify-end">
+                  <button
+                    type="button"
+                    onClick={closeShopifyVariantUpdateModal}
+                    className={formModalSecondaryButtonClass}
+                  >
+                    Close
                   </button>
                 </FormModalFooter>
               </>
